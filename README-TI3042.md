@@ -1,5 +1,9 @@
 # Temperatura · TI3042
 
+Para montar el proyecto completo con Arduino Uno, ESP32 y la app Kotlin, abre [la guía del invernadero](GUIA-INVERNADERO.md).
+
+Para el montaje físico con TMP36, el código Arduino, Wi-Fi, el cifrado de datos y las pruebas de la Unidad 3, abre [la guía de conexión](GUIA-CONEXION-ARDUINO.md). La demostración siguiente describe la versión anterior con simulación.
+
 Abre el proyecto `temperatura` en Android Studio y ejecuta la configuración `app`.
 También puedes instalar el APK de depuración adjunto en un equipo con Android 7.0 o superior.
 

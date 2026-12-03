@@ -8,11 +8,14 @@ import kotlinx.coroutines.flow.flow
 
 internal data class Medicion(
     val temperatura: Double,
-    val humedad: Double,
-    val instante: Long = System.currentTimeMillis()
+    val humedad: Double?,
+    val instante: Long = System.currentTimeMillis(),
+    val idArduino: String? = null,
+    val suelo: Int? = null
 ) {
     val esValida: Boolean
-        get() = temperatura.isFinite() && temperatura >= -273.15 && humedad in 0.0..100.0
+        get() = temperatura.isFinite() && temperatura >= -273.15 && (humedad == null || humedad in 0.0..100.0) &&
+            (suelo == null || suelo in 0..100)
 }
 
 internal enum class Conexion { PENDIENTE, CONECTANDO, CONECTADA, DESCONECTADA }
@@ -21,7 +24,9 @@ internal enum class EstadoActuador { ACTIVADO, DESACTIVADO }
 internal data class EstadoIoT(
     val conexion: Conexion,
     val medicion: Medicion? = null,
-    val actuador: EstadoActuador? = null
+    val actuador: EstadoActuador? = null,
+    val recuperadas: List<Medicion> = emptyList(),
+    val bomba: EstadoActuador? = null
 )
 
 internal interface DispositivoIoT {

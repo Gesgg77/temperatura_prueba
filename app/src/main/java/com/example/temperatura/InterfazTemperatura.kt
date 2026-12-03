@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -114,62 +115,72 @@ internal fun Panel(contenido: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun PanelMonitoreo(
-    usuario: String,
+    acceso: SesionLocal,
     modifier: Modifier,
     estado: EstadoIoT,
     temperatura: String?,
     humedad: String?,
-    simulacion: Boolean,
+    modo: String,
+    soloTemperatura: Boolean,
+    suelo: Int?,
+    permisoControl: Boolean,
+    archivoPendiente: Boolean,
     lecturas: List<LecturaGuardada>,
     errorHistorial: Boolean,
     esperando: Boolean,
     aviso: String?,
     controlesDisponibles: Boolean,
-    enviar: (Boolean) -> Unit,
-    alternarModo: () -> Unit,
-    salir: () -> Unit
+    enviar: (Boolean, Boolean) -> Unit,
+    configurarConexion: @Composable () -> Unit,
+    salir: () -> Unit,
+    gestionarUsuarios: @Composable () -> Unit
 ) {
     val colores = MaterialTheme.colorScheme
-    ColumnaPantalla(modifier) {
-        CabeceraTemperatura("Monitoreo", "Sesión de $usuario")
+    val esAdministrador = acceso.rol == Rol.ADMINISTRADOR
+    ColumnaPantalla(modifier.imePadding()) {
+        CabeceraTemperatura("Monitoreo", "${acceso.usuario} · ${acceso.rol.etiqueta}")
         Panel {
             Text(
-                if (simulacion) "Modo simulación · datos de prueba" else "Modo Arduino",
+                modo,
                 style = MaterialTheme.typography.titleMedium
             )
             val conexion = when (estado.conexion) {
                 Conexion.PENDIENTE -> "Conexión pendiente de configurar"
                 Conexion.CONECTANDO -> "Conectando…"
-                Conexion.CONECTADA -> if (simulacion) "Simulador conectado" else "Arduino conectado"
+                Conexion.CONECTADA -> "Conectado"
                 Conexion.DESCONECTADA -> "Desconectado"
             }
             EtiquetaEstado(conexion, estado.conexion == Conexion.CONECTADA)
-            if (estado.conexion == Conexion.PENDIENTE) {
-                Text(
-                    "Prueba el panel con datos simulados mientras preparas la conexión.",
-                    color = colores.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-            OutlinedButton(onClick = alternarModo, enabled = !esperando) {
-                Text(if (simulacion) "Volver al modo Arduino" else "Probar simulación")
-            }
+            configurarConexion()
+            if (archivoPendiente) Text("Hay lecturas pendientes de sincronizar con el PC.")
+            if (soloTemperatura) Text("El sensor TMP36 mide temperatura.")
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.25f) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     TarjetaMedicion(false, temperatura, Modifier.fillMaxWidth())
-                    TarjetaMedicion(true, humedad, Modifier.fillMaxWidth())
+                    if (!soloTemperatura) TarjetaMedicion(true, humedad, Modifier.fillMaxWidth())
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TarjetaMedicion(false, temperatura, Modifier.weight(1f))
-                    TarjetaMedicion(true, humedad, Modifier.weight(1f))
+                    if (!soloTemperatura) TarjetaMedicion(true, humedad, Modifier.weight(1f))
                 }
             }
         }
+        if (!soloTemperatura && estado.conexion == Conexion.CONECTADA) {
+            estado.medicion?.takeIf { it.esValida }?.let { medicion ->
+                val temperaturaEnDecimas = kotlin.math.round(medicion.temperatura * 10).toInt()
+                val indicador = when {
+                    temperaturaEnDecimas < 200 -> "Frío · indicador azul"
+                    temperaturaEnDecimas < 300 -> "Normal · indicador verde"
+                    else -> "Calor · indicador rojo"
+                }
+                Text(indicador, style = MaterialTheme.typography.titleMedium)
+            }
+        }
         Panel {
-            Text("Actuador", style = MaterialTheme.typography.titleLarge)
+            Text(if (soloTemperatura) "Control manual del LED rojo" else if (estado.bomba != null) "Ventilador" else "Actuador", style = MaterialTheme.typography.titleLarge)
             EtiquetaEstado(
                 texto = when (estado.actuador) {
                     EstadoActuador.ACTIVADO -> "Último estado confirmado · Activado"
@@ -178,17 +189,19 @@ internal fun PanelMonitoreo(
                 },
                 positivo = estado.actuador == EstadoActuador.ACTIVADO
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { enviar(true) },
-                    enabled = controlesDisponibles,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                ) { Text("Activar") }
-                OutlinedButton(
-                    onClick = { enviar(false) },
-                    enabled = controlesDisponibles,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                ) { Text("Desactivar") }
+            if (permisoControl) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { enviar(true, false) },
+                        enabled = controlesDisponibles,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Activar") }
+                    OutlinedButton(
+                        onClick = { enviar(false, false) },
+                        enabled = controlesDisponibles,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) { Text("Desactivar") }
+                }
             }
             if (esperando) LinearProgressIndicator(Modifier.fillMaxWidth())
             val mensaje = if (esperando) "Esperando confirmación…" else aviso
@@ -201,7 +214,22 @@ internal fun PanelMonitoreo(
                 )
             }
         }
+        estado.bomba?.let { bomba ->
+            Panel {
+                Text(suelo?.let { "Humedad de suelo · $it %" } ?: "Humedad de suelo · sin dato")
+                Text(if (bomba == EstadoActuador.ACTIVADO) "Bomba activada" else "Bomba apagada")
+                if (permisoControl) {
+                    Button(
+                        onClick = { enviar(true, true) },
+                        enabled = controlesDisponibles && suelo != null && suelo <= 30 &&
+                            bomba == EstadoActuador.DESACTIVADO
+                    ) { Text("Regar hasta 3 segundos") }
+                    OutlinedButton(onClick = { enviar(false, true) }, enabled = controlesDisponibles) { Text("Detener riego") }
+                }
+            }
+        }
         PanelHistorial(lecturas, errorHistorial)
+        if (esAdministrador) gestionarUsuarios()
         TextButton(onClick = salir, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Text("Cerrar sesión")
         }
@@ -230,7 +258,11 @@ private fun PanelHistorial(lecturas: List<LecturaGuardada>, error: Boolean) {
                     HorizontalDivider()
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            "${numeros.format(lectura.temperatura)} °C · ${numeros.format(lectura.humedad)} %",
+                            buildString {
+                                append("${numeros.format(lectura.temperatura)} °C")
+                                lectura.humedad?.let { append(" · Aire ${numeros.format(it)} %") }
+                                lectura.suelo?.let { append(" · Suelo $it %") }
+                            },
                             style = MaterialTheme.typography.titleMedium
                         )
                         val origen = if (lectura.simulada) "Simulación" else "Arduino"

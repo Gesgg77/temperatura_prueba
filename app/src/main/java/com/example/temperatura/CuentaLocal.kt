@@ -13,8 +13,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+internal enum class Rol(val etiqueta: String) {
+    ADMINISTRADOR("Administrador"),
+    USUARIO_FINAL("Usuario final")
+}
+
+internal data class SesionLocal(val usuario: String, val rol: Rol)
+
 internal sealed interface ResultadoAcceso {
-    data object Correcto : ResultadoAcceso
+    data class Correcto(val sesion: SesionLocal) : ResultadoAcceso
     data class Incorrecto(val restantes: Int) : ResultadoAcceso
     data class Bloqueado(val milisegundos: Long) : ResultadoAcceso
 }
@@ -29,21 +36,39 @@ internal class CuentaLocal(private val context: Context) {
 
     suspend fun registrar(usuario: String, contrasena: String): Boolean =
         withContext(Dispatchers.IO) {
-            require(usuario.isNotBlank() && usuario.length <= 50)
-            require(contrasena.codePointCount(0, contrasena.length) in MINIMO_CLAVE..128)
             synchronized(bloqueo) {
                 if (archivo.leer() != null) return@synchronized false
-                val sal = ByteArray(16).also { SecureRandom().nextBytes(it) }
-                val sha256 = Build.VERSION.SDK_INT >= 26
-                val registro = JSONObject()
-                    .put("usuario", usuario)
-                    .put("sal", codificar(sal))
-                    .put("sha256", sha256)
-                    .put("verificador", codificar(derivar(contrasena, sal, sha256)))
-                archivo.guardar(registro)
+                archivo.guardar(nuevaCuenta(usuario, contrasena))
                 true
             }
         }
+
+    suspend fun crearUsuarioFinal(sesion: SesionLocal, usuario: String, contrasena: String): Boolean =
+        withContext(Dispatchers.IO) {
+            check(sesion.rol == Rol.ADMINISTRADOR)
+            synchronized(bloqueo) {
+                val registro = checkNotNull(archivo.leer())
+                val administrador = registro.getString("usuario")
+                check(sesion.usuario == administrador)
+                val usuarios = registro.optJSONObject("usuariosFinales") ?: JSONObject()
+                if (usuario == administrador || usuarios.has(usuario)) return@synchronized false
+                usuarios.put(usuario, nuevaCuenta(usuario, contrasena))
+                archivo.guardar(registro.put("usuariosFinales", usuarios))
+                true
+            }
+        }
+
+    private fun nuevaCuenta(usuario: String, contrasena: String): JSONObject {
+        require(usuario.isNotBlank() && usuario.length <= 50)
+        require(contrasena.isNotBlank() && contrasena.codePointCount(0, contrasena.length) in MINIMO_CLAVE..128)
+        val sal = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val sha256 = Build.VERSION.SDK_INT >= 26
+        return JSONObject()
+            .put("usuario", usuario)
+            .put("sal", codificar(sal))
+            .put("sha256", sha256)
+            .put("verificador", codificar(derivar(contrasena, sal, sha256)))
+    }
 
     suspend fun autenticar(usuario: String, contrasena: String): ResultadoAcceso =
         withContext(Dispatchers.IO) {
@@ -60,14 +85,20 @@ internal class CuentaLocal(private val context: Context) {
                 marcarBloqueo(registro, duracion)
                 archivo.guardar(registro)
 
-                val sal = decodificar(registro.getString("sal"))
-                val esperado = decodificar(registro.getString("verificador"))
-                val calculado = derivar(contrasena, sal, registro.getBoolean("sha256"))
-                if (MessageDigest.isEqual(esperado, calculado) && usuario == registro.getString("usuario")) {
+                // La cuenta original conserva sus credenciales y pasa a administrar la instalación.
+                val esAdministrador = usuario == registro.getString("usuario")
+                val cuenta = if (esAdministrador) registro
+                else registro.optJSONObject("usuariosFinales")?.optJSONObject(usuario)
+                val verificacion = cuenta ?: registro
+                val sal = decodificar(verificacion.getString("sal"))
+                val esperado = decodificar(verificacion.getString("verificador"))
+                val calculado = derivar(contrasena, sal, verificacion.getBoolean("sha256"))
+                if (MessageDigest.isEqual(esperado, calculado) && cuenta != null) {
                     registro.put("fallos", 0).put("nivel", 0)
                     marcarBloqueo(registro, 0)
                     archivo.guardar(registro)
-                    ResultadoAcceso.Correcto
+                    val rol = if (esAdministrador) Rol.ADMINISTRADOR else Rol.USUARIO_FINAL
+                    ResultadoAcceso.Correcto(SesionLocal(usuario, rol))
                 } else if (duracion > 0) {
                     ResultadoAcceso.Bloqueado(tiempoBloqueado(registro))
                 } else {

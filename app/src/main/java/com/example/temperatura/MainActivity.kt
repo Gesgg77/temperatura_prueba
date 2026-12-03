@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
-    private var sesion by mutableStateOf<String?>(null)
+    private var sesion by mutableStateOf<SesionLocal?>(null)
     private var enPrimerPlano by mutableStateOf(false)
     private val relojSesion = Handler(Looper.getMainLooper())
     private val expiracion = Runnable { cerrarSesion() }
@@ -93,9 +93,9 @@ class MainActivity : ComponentActivity() {
                     containerColor = MaterialTheme.colorScheme.background
                 ) { margen ->
                     val contenido = Modifier.padding(margen)
-                    val usuario = sesion
+                    val acceso = sesion
                     if (!enPrimerPlano) return@Scaffold
-                    if (usuario == null) {
+                    if (acceso == null) {
                         PantallaLogin(cuenta, contenido) {
                             if (enPrimerPlano) {
                                 sesion = it
@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
                         }
                     } else {
                         PantallaMonitoreo(
-                            usuario, contenido, historial, dispositivoArduino = null, salir = ::cerrarSesion
+                            acceso, cuenta, contenido, historial, salir = ::cerrarSesion
                         )
                     }
                 }
@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun PantallaLogin(cuenta: CuentaLocal, modifier: Modifier, ingresar: (String) -> Unit) {
+private fun PantallaLogin(cuenta: CuentaLocal, modifier: Modifier, ingresar: (SesionLocal) -> Unit) {
     var registrada by remember { mutableStateOf<Boolean?>(null) }
     var usuario by rememberSaveable { mutableStateOf("") }
     var contrasena by remember { mutableStateOf("") }
@@ -171,7 +171,7 @@ private fun PantallaLogin(cuenta: CuentaLocal, modifier: Modifier, ingresar: (St
             Text(
                 when (existe) {
                     true -> "Ingresa para abrir el panel de monitoreo."
-                    false -> "Crea una cuenta en este dispositivo. Usa al menos 15 caracteres en la contraseña."
+                    false -> "Crea la cuenta de administrador. Usa al menos 15 caracteres en la contraseña."
                     null -> if (mensaje == null) "Cargando cuenta…" else "Cuenta local no disponible."
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -230,7 +230,7 @@ private fun PantallaLogin(cuenta: CuentaLocal, modifier: Modifier, ingresar: (St
                                             mensaje = if (creada) "Cuenta creada. Ahora inicia sesión." else "Ya existe una cuenta local."
                                         } else {
                                             when (val resultado = cuenta.autenticar(nombre, contrasena)) {
-                                                ResultadoAcceso.Correcto -> ingresar(nombre)
+                                                is ResultadoAcceso.Correcto -> ingresar(resultado.sesion)
                                                 is ResultadoAcceso.Incorrecto ->
                                                     mensaje = "Usuario o contraseña incorrectos. Intentos restantes: ${resultado.restantes}."
                                                 is ResultadoAcceso.Bloqueado -> bloquear(resultado.milisegundos)
@@ -265,17 +265,89 @@ private fun PantallaLogin(cuenta: CuentaLocal, modifier: Modifier, ingresar: (St
 }
 
 @Composable
+private fun CrearUsuarioFinal(cuenta: CuentaLocal, acceso: SesionLocal) {
+    var usuario by remember { mutableStateOf("") }
+    var contrasena by remember { mutableStateOf("") }
+    var mensaje by remember { mutableStateOf<String?>(null) }
+    var guardando by remember { mutableStateOf(false) }
+    val tareas = rememberCoroutineScope()
+
+    Panel {
+        Text("Crear usuario final", style = MaterialTheme.typography.titleLarge)
+        OutlinedTextField(
+            value = usuario,
+            onValueChange = {
+                usuario = it
+                mensaje = null
+            },
+            label = { Text("Nombre de usuario final") },
+            singleLine = true,
+            enabled = !guardando,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = contrasena,
+            onValueChange = {
+                contrasena = it
+                mensaje = null
+            },
+            label = { Text("Contraseña del usuario final") },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            singleLine = true,
+            enabled = !guardando,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(
+            enabled = !guardando,
+            onClick = {
+                val nombre = usuario.trim()
+                val clave = contrasena
+                if (nombre.isBlank() || nombre.length > 50) {
+                    mensaje = "Ingresa un nombre de usuario de hasta 50 caracteres."
+                } else if (clave.isBlank() || clave.codePointCount(0, clave.length) !in CuentaLocal.MINIMO_CLAVE..128) {
+                    mensaje = "Usa una contraseña de 15 a 128 caracteres."
+                } else {
+                    guardando = true
+                    tareas.launch {
+                        try {
+                            if (cuenta.crearUsuarioFinal(acceso, nombre, clave)) {
+                                usuario = ""
+                                mensaje = "Usuario final creado."
+                            } else {
+                                mensaje = "Ese nombre de usuario ya existe."
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            mensaje = "No se pudo crear el usuario final."
+                        } finally {
+                            contrasena = ""
+                            guardando = false
+                        }
+                    }
+                }
+            }
+        ) { Text(if (guardando) "Guardando…" else "Crear usuario final") }
+        mensaje?.let {
+            Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+    }
+}
+
+@Composable
 private fun PantallaMonitoreo(
-    usuario: String,
+    acceso: SesionLocal,
+    cuenta: CuentaLocal,
     modifier: Modifier,
     historial: HistorialLocal,
-    dispositivoArduino: DispositivoIoT?,
     salir: () -> Unit
 ) {
-    var simulacion by remember { mutableStateOf(false) }
-    val dispositivo = remember(simulacion, dispositivoArduino) {
-        if (simulacion) DispositivoSimulado() else dispositivoArduino
-    }
+    val esAdministrador = acceso.rol == Rol.ADMINISTRADOR
+    var dispositivo by remember { mutableStateOf<DispositivoIoT?>(null) }
+    val simulacion = dispositivo is DispositivoSimulado
+    val permiteControl = esAdministrador &&
+        (simulacion || (dispositivo as? ArduinoSerie)?.permiteControl == true)
     val estados = remember(dispositivo) {
         dispositivo?.estados ?: flowOf(EstadoIoT(Conexion.PENDIENTE))
     }
@@ -283,7 +355,10 @@ private fun PantallaMonitoreo(
     var lecturas by remember { mutableStateOf(emptyList<LecturaGuardada>()) }
     var errorHistorial by remember { mutableStateOf(false) }
 
+    var archivoPendiente by remember(dispositivo) { mutableStateOf(false) }
+
     LaunchedEffect(dispositivo) {
+        val wifi = dispositivo as? ArduinoWifi
         try {
             lecturas = historial.recientes()
             errorHistorial = false
@@ -299,15 +374,32 @@ private fun PantallaMonitoreo(
                     recibido.conexion == Conexion.CONECTADA && it.esValida
                 }
                 estado = recibido.copy(medicion = muestra)
-                if (muestra != null && muestra != ultimaMedicion) {
+                val lote = recibido.recuperadas.ifEmpty { listOfNotNull(muestra) }
+                val ultima = lote.lastOrNull()
+                if (ultima != null && (ultima.idArduino?.let { it != ultimaMedicion?.idArduino }
+                        ?: (ultima != ultimaMedicion))) {
                     try {
-                        lecturas = historial.guardar(muestra, simulacion)
-                        ultimaMedicion = muestra
+                        lecturas = historial.guardar(lote, simulacion)
+                        ultimaMedicion = ultima
                         errorHistorial = false
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
                         errorHistorial = true
+                    }
+                }
+                if (wifi?.permiteControl == true && wifi.archivoExternoDisponible && recibido.conexion == Conexion.CONECTADA) {
+                    try {
+                        val pendientes = historial.loteArchivo(wifi.usaArchivoPc)
+                        archivoPendiente = pendientes.length() > 0
+                        if (archivoPendiente && wifi.archivar(pendientes)) {
+                            historial.confirmarArchivo(pendientes.keys().asSequence().toSet())
+                            archivoPendiente = false
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        archivoPendiente = true
                     }
                 }
             }
@@ -323,19 +415,21 @@ private fun PantallaMonitoreo(
     val formato = remember { NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 } }
     val medicion = estado.medicion
 
-    val enviar: (Boolean) -> Unit = { activar ->
-        if (!esperando && dispositivo != null && estado.conexion == Conexion.CONECTADA) {
+    val enviar: (Boolean, Boolean) -> Unit = { activar, riego ->
+        val actual = dispositivo
+        if (permiteControl && !esperando && actual != null && estado.conexion == Conexion.CONECTADA) {
             esperando = true
             aviso = null
             tareas.launch {
                 try {
                     val confirmado = withTimeoutOrNull(5_000) {
-                        dispositivo.solicitarActivacion(activar)
+                        if (riego) (actual as? ArduinoSerie)?.solicitarRiego(activar)
+                        else actual.solicitarActivacion(activar)
                     }
                     aviso = when {
                         confirmado == null -> "Sin confirmación. Revisa el estado antes de repetir."
                         (confirmado == EstadoActuador.ACTIVADO) != activar ->
-                            "El dispositivo informó un estado distinto al solicitado."
+                            "El Arduino mantuvo otro estado. Revisa sensores, modo automático y límites."
                         else -> if (simulacion) "Confirmación recibida del simulador." else "Confirmación recibida del Arduino."
                     }
                 } catch (error: CancellationException) {
@@ -350,20 +444,31 @@ private fun PantallaMonitoreo(
     }
 
     PanelMonitoreo(
-        usuario = usuario,
+        acceso = acceso,
         modifier = modifier,
         estado = estado,
         temperatura = medicion?.let { formato.format(it.temperatura) },
-        humedad = medicion?.let { formato.format(it.humedad) },
-        simulacion = simulacion,
+        humedad = medicion?.humedad?.let { formato.format(it) },
+        modo = when (dispositivo) {
+            is DispositivoSimulado -> "Simulación"
+            is ArduinoWifi -> if ((dispositivo as ArduinoWifi).usaArchivoPc) "Arduino por puente PC"
+                else "Invernadero por Wi-Fi"
+            else -> "Conexión con Arduino"
+        },
+        soloTemperatura = (dispositivo as? ArduinoWifi)?.usaArchivoPc == true,
+        suelo = medicion?.suelo,
+        permisoControl = permiteControl,
+        archivoPendiente = archivoPendiente,
         lecturas = lecturas,
         errorHistorial = errorHistorial,
         esperando = esperando,
         aviso = aviso,
-        controlesDisponibles = dispositivo != null && estado.conexion == Conexion.CONECTADA && !esperando,
+        controlesDisponibles = permiteControl && dispositivo != null &&
+            estado.conexion == Conexion.CONECTADA && !esperando,
         enviar = enviar,
-        alternarModo = { simulacion = !simulacion },
-        salir = salir
+        configurarConexion = { ConfigurarConexion(esAdministrador, dispositivo != null, esperando) { dispositivo = it } },
+        salir = salir,
+        gestionarUsuarios = { CrearUsuarioFinal(cuenta, acceso) }
     )
 }
 
